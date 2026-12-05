@@ -27,6 +27,26 @@
 #include "optimizer/restrictinfo.h"
 #include "utils/typcache.h"
 
+/*
+ * Lab 3: which join algorithm a join is allowed to use.
+ */
+typedef enum
+{
+	JOINROT_MERGE,
+	JOINROT_HASH,
+	JOINROT_NESTLOOP
+} JoinRotChoice;
+
+/*
+ * Stub for Part A. Part B replaces the body with the rotation. It must return
+ * the same answer every time it is called for the same joinrel.
+ */
+static JoinRotChoice
+get_join_choice(RelOptInfo *joinrel)
+{
+	return JOINROT_HASH;
+}
+
 /* Hook for plugins to get control in add_paths_to_joinrel() */
 set_join_pathlist_hook_type set_join_pathlist_hook = NULL;
 
@@ -146,6 +166,12 @@ add_paths_to_joinrel(PlannerInfo *root,
 		joinrelids = joinrel->top_parent_relids;
 	else
 		joinrelids = joinrel->relids;
+
+	/*
+	 * Lab 3: no parallel join paths, so a Gather node never ends up above the
+	 * join in the plan.
+	 */
+	joinrel->consider_parallel = false;
 
 	extra.restrictlist = restrictlist;
 	extra.mergeclause_list = NIL;
@@ -730,6 +756,10 @@ try_nestloop_path(PlannerInfo *root,
 	Relids		inner_paramrels = PATH_REQ_OUTER(inner_path);
 	Relids		outer_paramrels = PATH_REQ_OUTER(outer_path);
 
+	/* Lab 3: skip unless this join is assigned this algorithm */
+	if (get_join_choice(joinrel) != JOINROT_NESTLOOP)
+		return;
+
 	/*
 	 * If we are forming an outer join at this join, it's nonsensical to use
 	 * an input path that uses the outer join as part of its parameterization.
@@ -936,6 +966,10 @@ try_mergejoin_path(PlannerInfo *root,
 	Relids		required_outer;
 	JoinCostWorkspace workspace;
 
+	/* Lab 3: skip unless this join is assigned this algorithm */
+	if (get_join_choice(joinrel) != JOINROT_MERGE)
+		return;
+
 	if (is_partial)
 	{
 		try_partial_mergejoin_path(root,
@@ -1107,6 +1141,10 @@ try_hashjoin_path(PlannerInfo *root,
 {
 	Relids		required_outer;
 	JoinCostWorkspace workspace;
+
+	/* Lab 3: skip unless this join is assigned this algorithm */
+	if (get_join_choice(joinrel) != JOINROT_HASH)
+		return;
 
 	/*
 	 * If we are forming an outer join at this join, it's nonsensical to use
