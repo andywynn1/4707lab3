@@ -27,6 +27,95 @@
 #include "optimizer/restrictinfo.h"
 #include "utils/typcache.h"
 
+/*
+ * Lab 3: which join algorithm a join is allowed to use.  The value is kept in
+ * RelOptInfo.joinrot_choice.  JOINROT_UNASSIGNED must be 0, because a new
+ * RelOptInfo is zeroed and must read as "no algorithm assigned yet".
+ */
+typedef enum
+{
+	JOINROT_UNASSIGNED = 0,
+	JOINROT_MERGE,
+	JOINROT_HASH,
+	JOINROT_NESTLOOP
+} JoinRotChoice;
+
+/*
+ * Lab 3: the fixed rotation of join algorithms.  The n-th join planned in a
+ * session uses joinrot_sequence[(n - 1) % JOINROT_SEQUENCE_LEN].
+ */
+#define JOINROT_SEQUENCE_LEN 6
+
+static const JoinRotChoice joinrot_sequence[JOINROT_SEQUENCE_LEN] = {
+	JOINROT_MERGE,				/* 1 */
+	JOINROT_HASH,				/* 2 */
+	JOINROT_MERGE,				/* 3 */
+	JOINROT_NESTLOOP,			/* 4 */
+	JOINROT_MERGE,				/* 5 */
+	JOINROT_HASH				/* 6 */
+};
+
+/*
+ * Lab 3: number of joins planned so far.  It is static, so it keeps its value
+ * from one query to the next.  Each psql session is served by its own backend
+ * process, so every session starts again at 0.
+ */
+static int	joinrot_joins_planned = 0;
+
+/*
+ * Lab 3: the name EXPLAIN shows for the plan node of each algorithm, so the
+ * [JOINROT] line can be matched against the top node of the plan.
+ */
+static const char *
+joinrot_name(JoinRotChoice choice)
+{
+	switch (choice)
+	{
+		case JOINROT_MERGE:
+			return "Merge Join";
+		case JOINROT_HASH:
+			return "Hash Join";
+		case JOINROT_NESTLOOP:
+			return "Nested Loop";
+		case JOINROT_UNASSIGNED:
+			break;
+	}
+	return "unassigned";
+}
+
+/*
+ * Lab 3: the join algorithm assigned to joinrel.
+ *
+ * The planner calls this many times for the same join: add_paths_to_joinrel()
+ * runs once for each (outer, inner) pair that can form the join, and every
+ * try_*_path() call asks again.  So only the first call for a joinrel takes
+ * the next algorithm in the rotation, advances the counter and prints the
+ * [JOINROT] line.  The choice is stored in the joinrel, and every later call
+ * returns it unchanged.
+ */
+static JoinRotChoice
+get_join_choice(RelOptInfo *joinrel)
+{
+	if (joinrel->joinrot_choice == JOINROT_UNASSIGNED)
+	{
+		JoinRotChoice choice;
+
+		choice = joinrot_sequence[joinrot_joins_planned % JOINROT_SEQUENCE_LEN];
+		joinrot_joins_planned++;
+		joinrel->joinrot_choice = choice;
+
+		/*
+		 * INFO is always sent to the client, whatever client_min_messages
+		 * says, so psql shows this line right above the EXPLAIN output.
+		 */
+		ereport(INFO,
+				(errmsg("[JOINROT] join %d: %s",
+						joinrot_joins_planned, joinrot_name(choice))));
+	}
+
+	return (JoinRotChoice) joinrel->joinrot_choice;
+}
+
 /* Hook for plugins to get control in add_paths_to_joinrel() */
 set_join_pathlist_hook_type set_join_pathlist_hook = NULL;
 
@@ -146,6 +235,19 @@ add_paths_to_joinrel(PlannerInfo *root,
 		joinrelids = joinrel->top_parent_relids;
 	else
 		joinrelids = joinrel->relids;
+
+	/*
+	 * Lab 3: no parallel join paths, so a Gather node never ends up above the
+	 * join in the plan.
+	 */
+	joinrel->consider_parallel = false;
+
+	/*
+	 * Lab 3: assign this join its algorithm as soon as the planner starts
+	 * building paths for it, so the [JOINROT] line is printed once per join
+	 * even if none of the try_*_path() functions ends up being called.
+	 */
+	(void) get_join_choice(joinrel);
 
 	extra.restrictlist = restrictlist;
 	extra.mergeclause_list = NIL;
@@ -730,6 +832,10 @@ try_nestloop_path(PlannerInfo *root,
 	Relids		inner_paramrels = PATH_REQ_OUTER(inner_path);
 	Relids		outer_paramrels = PATH_REQ_OUTER(outer_path);
 
+	/* Lab 3: skip unless this join is assigned this algorithm */
+	if (get_join_choice(joinrel) != JOINROT_NESTLOOP)
+		return;
+
 	/*
 	 * If we are forming an outer join at this join, it's nonsensical to use
 	 * an input path that uses the outer join as part of its parameterization.
@@ -936,6 +1042,10 @@ try_mergejoin_path(PlannerInfo *root,
 	Relids		required_outer;
 	JoinCostWorkspace workspace;
 
+	/* Lab 3: skip unless this join is assigned this algorithm */
+	if (get_join_choice(joinrel) != JOINROT_MERGE)
+		return;
+
 	if (is_partial)
 	{
 		try_partial_mergejoin_path(root,
@@ -1107,6 +1217,10 @@ try_hashjoin_path(PlannerInfo *root,
 {
 	Relids		required_outer;
 	JoinCostWorkspace workspace;
+
+	/* Lab 3: skip unless this join is assigned this algorithm */
+	if (get_join_choice(joinrel) != JOINROT_HASH)
+		return;
 
 	/*
 	 * If we are forming an outer join at this join, it's nonsensical to use
