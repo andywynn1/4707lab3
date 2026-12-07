@@ -1028,6 +1028,14 @@ typedef struct RelOptInfo
 	List	  **partexprs pg_node_attr(read_write_ignore);
 	/* Nullable partition key expressions */
 	List	  **nullable_partexprs pg_node_attr(read_write_ignore);
+
+	/*
+	 * Lab 3: the join algorithm assigned to this join relation by the
+	 * rotation in joinpath.c (a JoinRotChoice value).  0 means no algorithm
+	 * has been assigned yet; makeNode() zeroes a new RelOptInfo, so every
+	 * join relation starts out unassigned.
+	 */
+	int			joinrot_choice;
 } RelOptInfo;
 
 /*
